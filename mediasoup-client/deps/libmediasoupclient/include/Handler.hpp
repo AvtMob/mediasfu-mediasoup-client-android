@@ -11,6 +11,7 @@
 #include <api/rtp_receiver_interface.h>    // webrtc::RtpReceiverInterface
 #include <api/rtp_sender_interface.h>      // webrtc::RtpSenderInterface
 #include <api/rtp_transceiver_interface.h> // webrtc::RtpTransceiverInterface
+#include <mutex>
 #include <string>
 #include <unordered_map>
 
@@ -51,7 +52,7 @@ namespace mediasoupclient
 	public:
 		void Close();
 		nlohmann::json GetTransportStats();
-		void UpdateIceServers(const nlohmann::json& iceServerUris);
+		void UpdateIceServers(const nlohmann::json& iceServers);
 		virtual void RestartIce(const nlohmann::json& iceParameters) = 0;
 
 	protected:
@@ -68,10 +69,14 @@ namespace mediasoupclient
 		std::unique_ptr<Sdp::RemoteSdp> remoteSdp{ nullptr };
 		// Got transport local and remote parameters.
 		bool transportReady{ false };
+		// Keep the PeerConnection's signaling thread alive while the transceiver proxies are destroyed.
+		std::unique_ptr<PeerConnection> pc{ nullptr };
 		// Map of RTCTransceivers indexed by MID.
 		std::unordered_map<std::string, rtc::scoped_refptr<webrtc::RtpTransceiverInterface>> mapMidTransceiver{};
-		// PeerConnection instance.
-		std::unique_ptr<PeerConnection> pc{ nullptr };
+		// Guards mapMidTransceiver only. Never held while calling into WebRTC or the application.
+		std::mutex mapMidTransceiverMutex;
+		// Throws if there is no transceiver with the given MID.
+		rtc::scoped_refptr<webrtc::RtpTransceiverInterface> GetTransceiver(const std::string& localId);
 		bool hasDataChannelMediaSection = false;
 		uint32_t nextSendSctpStreamId   = 0;
 		// Initial server side DTLS role. If not 'auto', it will force the opposite

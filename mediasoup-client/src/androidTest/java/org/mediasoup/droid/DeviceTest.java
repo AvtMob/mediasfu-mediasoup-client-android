@@ -16,6 +16,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mediasoup.droid.data.Parameters;
+import org.webrtc.PeerConnectionFactory;
 
 @RunWith(AndroidJUnit4.class)
 public class DeviceTest extends BaseTest {
@@ -132,5 +133,52 @@ public class DeviceTest extends BaseTest {
               listener, mId, mIceParameters, mIceCandidates, mDtlsParameters, mSctpParameters);
       transport.dispose();
     }
+  }
+
+  @Test
+  public void testReopenReceiveSessionAfterTeardown() throws JSONException, MediasoupException {
+    String routerRtpCapabilities = Parameters.nativeGenRouterRtpCapabilities();
+    for (int session = 0; session < 2; session++) {
+      if (session > 0) {
+        MediasoupClient.initialize(mContext.getApplicationContext());
+      }
+
+      Device device = new Device();
+      try {
+        device.load(routerRtpCapabilities, null);
+        RecvTransport transport = device.createRecvTransport(
+            new FakeTransportListener.FakeRecvTransportListener(),
+            mId, mIceParameters, mIceCandidates, mDtlsParameters, mSctpParameters);
+        try {
+          JSONObject parameters =
+              new JSONObject(Parameters.nativeGenConsumerRemoteParameters("audio/opus"));
+          Consumer consumer = transport.consume(
+              new FakeTransportListener.FakeConsumerListener(),
+              parameters.getString("id"), parameters.getString("producerId"),
+              parameters.getString("kind"), parameters.getString("rtpParameters"), null);
+          assertFalse(consumer.isClosed());
+        } finally {
+          transport.close();
+          transport.dispose();
+        }
+      } finally {
+        device.dispose();
+      }
+    }
+  }
+
+  @Test
+  public void testLoadWithExternalPeerConnectionFactory() throws MediasoupException {
+    String routerRtpCapabilities = Parameters.nativeGenRouterRtpCapabilities();
+    PeerConnectionFactory factory = PeerConnectionUtils.getPeerConnectionFactory(mContext);
+    PeerConnection.Options options = new PeerConnection.Options();
+    options.setFactory(factory);
+
+    mDevice.load(routerRtpCapabilities, options);
+
+    assertTrue(mDevice.isLoaded());
+    assertFalse(TextUtils.isEmpty(mDevice.getRtpCapabilities()));
+    assertTrue(mDevice.canProduce("audio"));
+    assertTrue(mDevice.canProduce("video"));
   }
 }

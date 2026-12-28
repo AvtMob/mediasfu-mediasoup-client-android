@@ -46,6 +46,9 @@ namespace mediasoupclient
 
 		// May throw.
 		auto offer                 = pc->CreateOffer(options);
+		if (offer.empty())
+			MSC_THROW_INVALID_STATE_ERROR("WebRTC factory generated an empty SDP offer");
+
 		auto sdpObject             = sdptransform::parse(offer);
 		auto nativeRtpCapabilities = Sdp::Utils::extractRtpCapabilities(sdpObject);
 
@@ -86,6 +89,19 @@ namespace mediasoupclient
 		  new Sdp::RemoteSdp(iceParameters, iceCandidates, dtlsParameters, sctpParameters));
 	};
 
+	rtc::scoped_refptr<webrtc::RtpTransceiverInterface> Handler::GetTransceiver(const std::string& localId)
+	{
+		MSC_TRACE();
+
+		const std::lock_guard<std::mutex> lock(this->mapMidTransceiverMutex);
+		auto it = this->mapMidTransceiver.find(localId);
+
+		if (it == this->mapMidTransceiver.end())
+			MSC_THROW_ERROR("associated RtpTransceiver not found");
+
+		return it->second;
+	}
+
 	void Handler::Close()
 	{
 		MSC_TRACE();
@@ -100,19 +116,85 @@ namespace mediasoupclient
 		return this->pc->GetStats();
 	}
 
-	void Handler::UpdateIceServers(const json& iceServerUris)
+	void Handler::UpdateIceServers(const json& iceServers)
 	{
 		MSC_TRACE();
+
+		if (!iceServers.is_array())
+			MSC_THROW_TYPE_ERROR("iceServers must be an array");
 
 		auto configuration = this->pc->GetConfiguration();
 
 		configuration.servers.clear();
 
-		for (const auto& iceServerUri : iceServerUris)
+		// Each entry is a plain URI string or an RTCIceServer object:
+		// { urls: string | string[], username?: string, credential?: string }.
+		for (const auto& entry : iceServers)
 		{
 			webrtc::PeerConnectionInterface::IceServer iceServer;
 
-			iceServer.uri = iceServerUri.get<std::string>();
+			if (entry.is_string())
+			{
+				iceServer.uri = entry.get<std::string>();
+			}
+			else if (entry.is_object())
+			{
+				auto urlsIt = entry.find("urls");
+
+				// `url` is the legacy single-URI spelling of `urls`.
+				if (urlsIt == entry.end())
+					urlsIt = entry.find("url");
+
+				if (urlsIt == entry.end())
+					MSC_THROW_TYPE_ERROR("missing iceServer.urls");
+
+				if (urlsIt->is_string())
+				{
+					iceServer.urls.push_back(urlsIt->get<std::string>());
+				}
+				else if (urlsIt->is_array())
+				{
+					for (const auto& url : *urlsIt)
+					{
+						if (!url.is_string())
+							MSC_THROW_TYPE_ERROR("invalid iceServer.urls entry");
+
+						iceServer.urls.push_back(url.get<std::string>());
+					}
+				}
+				else
+				{
+					MSC_THROW_TYPE_ERROR("invalid iceServer.urls");
+				}
+
+				if (iceServer.urls.empty())
+					MSC_THROW_TYPE_ERROR("empty iceServer.urls");
+
+				auto usernameIt = entry.find("username");
+
+				if (usernameIt != entry.end() && !usernameIt->is_null())
+				{
+					if (!usernameIt->is_string())
+						MSC_THROW_TYPE_ERROR("invalid iceServer.username");
+
+					iceServer.username = usernameIt->get<std::string>();
+				}
+
+				auto credentialIt = entry.find("credential");
+
+				if (credentialIt != entry.end() && !credentialIt->is_null())
+				{
+					if (!credentialIt->is_string())
+						MSC_THROW_TYPE_ERROR("invalid iceServer.credential");
+
+					iceServer.password = credentialIt->get<std::string>();
+				}
+			}
+			else
+			{
+				MSC_THROW_TYPE_ERROR("invalid iceServer entry");
+			}
+
 			configuration.servers.push_back(iceServer);
 		}
 
@@ -360,7 +442,10 @@ namespace mediasoupclient
 		this->pc->SetRemoteDescription(PeerConnection::SdpType::ANSWER, answer);
 
 		// Store in the map.
-		this->mapMidTransceiver[localId] = transceiver;
+		{
+			const std::lock_guard<std::mutex> lock(this->mapMidTransceiverMutex);
+			this->mapMidTransceiver[localId] = transceiver;
+		}
 
 		SendResult sendResult;
 
@@ -462,12 +547,7 @@ namespace mediasoupclient
 
 		MSC_DEBUG("[localId:%s]", localId.c_str());
 
-		auto locaIdIt = this->mapMidTransceiver.find(localId);
-
-		if (locaIdIt == this->mapMidTransceiver.end())
-			MSC_THROW_ERROR("associated RtpTransceiver not found");
-
-		auto transceiver = locaIdIt->second;
+		auto transceiver = this->GetTransceiver(localId);
 
 		transceiver->sender()->SetTrack(nullptr);
 		this->pc->RemoveTrack(transceiver->sender().get());
@@ -501,12 +581,7 @@ namespace mediasoupclient
 		  localId.c_str(),
 		  track == nullptr ? "nullptr" : track->id().c_str());
 
-		auto localIdIt = this->mapMidTransceiver.find(localId);
-
-		if (localIdIt == this->mapMidTransceiver.end())
-			MSC_THROW_ERROR("associated RtpTransceiver not found");
-
-		auto transceiver = localIdIt->second;
+		auto transceiver = this->GetTransceiver(localId);
 
 		transceiver->sender()->SetTrack(track);
 	}
@@ -517,12 +592,7 @@ namespace mediasoupclient
 
 		MSC_DEBUG("[localId:%s, spatialLayer:%" PRIu8 "]", localId.c_str(), spatialLayer);
 
-		auto localIdIt = this->mapMidTransceiver.find(localId);
-
-		if (localIdIt == this->mapMidTransceiver.end())
-			MSC_THROW_ERROR("associated RtpTransceiver not found");
-
-		auto transceiver = localIdIt->second;
+		auto transceiver = this->GetTransceiver(localId);
 		auto parameters   = transceiver->sender()->GetParameters();
 
 		bool hasLowEncoding{ false };
@@ -584,12 +654,7 @@ namespace mediasoupclient
 
 		MSC_DEBUG("[localId:%s]", localId.c_str());
 
-		auto localIdIt = this->mapMidTransceiver.find(localId);
-
-		if (localIdIt == this->mapMidTransceiver.end())
-			MSC_THROW_ERROR("associated RtpTransceiver not found");
-
-		auto transceiver = localIdIt->second;
+		auto transceiver = this->GetTransceiver(localId);
 		auto stats       = this->pc->GetStats(transceiver->sender());
 
 		return stats;
@@ -706,7 +771,10 @@ namespace mediasoupclient
 		auto transceiver = *transceiverIt;
 
 		// Store in the map.
-		this->mapMidTransceiver[localId] = transceiver;
+		{
+			const std::lock_guard<std::mutex> lock(this->mapMidTransceiverMutex);
+			this->mapMidTransceiver[localId] = transceiver;
+		}
 
 		RecvResult recvResult;
 
@@ -782,12 +850,7 @@ namespace mediasoupclient
 
 		MSC_DEBUG("[localId:%s]", localId.c_str());
 
-		auto localIdIt = this->mapMidTransceiver.find(localId);
-
-		if (localIdIt == this->mapMidTransceiver.end())
-			MSC_THROW_ERROR("associated RtpTransceiver not found");
-
-		auto transceiver = localIdIt->second;
+		auto transceiver = this->GetTransceiver(localId);
 
 		MSC_DEBUG("disabling mid:%s", transceiver->mid().value().c_str());
 
@@ -817,12 +880,7 @@ namespace mediasoupclient
 
 		MSC_DEBUG("[localId:%s]", localId.c_str());
 
-		auto localIdIt = this->mapMidTransceiver.find(localId);
-
-		if (localIdIt == this->mapMidTransceiver.end())
-			MSC_THROW_ERROR("associated RtpTransceiver not found");
-
-		auto transceiver = localIdIt->second;
+		auto transceiver = this->GetTransceiver(localId);
 
 		// May throw.
 		auto stats = this->pc->GetStats(transceiver->receiver());

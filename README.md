@@ -78,7 +78,7 @@ rtc_include_legacy_audio_device=true
 <!-- MEDIASOUP_CLIENT_INSTALLATION:START -->
 ```groovy
 dependencies {
-    implementation 'com.mediasfu:mediasoup-client:1.0.7'
+    implementation 'com.mediasfu:mediasoup-client:1.0.11'
 }
 ```
 <!-- MEDIASOUP_CLIENT_INSTALLATION:END -->
@@ -130,6 +130,20 @@ String routerRtpCapabilities = // ... from your server
 device.load(routerRtpCapabilities, null);
 ```
 
+To reuse an application-owned WebRTC factory, pass it consistently to `Device.load()` and transport
+creation:
+
+```java
+PeerConnection.Options options = new PeerConnection.Options();
+options.setFactory(peerConnectionFactory);
+device.load(routerRtpCapabilities, options);
+```
+
+The factory must be created from the `org.webrtc` classes supplied transitively by this library and
+must remain alive until all devices and transports using it are disposed. Mixing another WebRTC AAR
+or disposing the factory early is not ABI-safe. Version 1.0.8 validates disposed factories and
+malformed capability offers with Java exceptions rather than allowing opaque native failures.
+
 ### 3. Produce Media
 
 ```java
@@ -160,6 +174,18 @@ Consumer consumer = recvTransport.consume(
     consumerListener, consumerId, producerId, kind, rtpParameters, appData
 );
 ```
+
+### 5. Threads and Leaving
+
+- Transports, producers and consumers can be called from any thread. Calls that negotiate on the same
+  transport run one after the other; `close()` never waits for them.
+- `onConnect`, `onProduce`, `onProduceData` and `onTransportClose` run on the thread that made the
+  call. What they throw comes out of that call, for example out of `produce()`.
+- Do not call `produce()` or `consume()` on a transport from inside its own `onConnect`, and do not
+  answer `onConnect` from a thread that is itself waiting in one of these calls.
+- When leaving, call `transport.close()` and then `transport.dispose()` once. Both are safe while
+  another thread is still inside a call on the transport. `dispose()` alone closes it too, but does not
+  call `onTransportClose`.
 
 ---
 
@@ -225,18 +251,20 @@ This project is a fork of the excellent work by:
 
 ---
 
+**More from MediaSFU:** [SDKs with finished video rooms](https://mediasfu.com/docs/sdks/) · [Sign language](https://mediasfu.com/sign-language) (an avatar signs what people say) · [Meeting Assist](https://mediasfu.com/meeting-assist) (live translation, captions and AI notes in your Zoom, Teams or Google Meet calls)
+
 ## 📚 Related MediaSFU SDKs
 
 <table>
   <tr>
     <td align="center"><a href="https://github.com/MediaSFU/MediaSFU-ReactNative"><img src="https://img.shields.io/badge/React_Native-20232A?style=for-the-badge&logo=react&logoColor=61DAFB" alt="React Native"></a></td>
     <td align="center"><a href="https://github.com/MediaSFU/MediaSFU-ReactNative-Expo"><img src="https://img.shields.io/badge/Expo-000020?style=for-the-badge&logo=expo&logoColor=white" alt="Expo"></a></td>
-    <td align="center"><a href="https://github.com/MediaSFU/MediaSFUKotlin"><img src="https://img.shields.io/badge/Kotlin-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin"></a></td>
+    <td align="center"><a href="https://github.com/MediaSFU/mediasfu-sdk-kotlin"><img src="https://img.shields.io/badge/Kotlin-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin"></a></td>
   </tr>
   <tr>
     <td align="center"><a href="https://github.com/MediaSFU/MediaSFU-Angular"><img src="https://img.shields.io/badge/Angular-DD0031?style=for-the-badge&logo=angular&logoColor=white" alt="Angular"></a></td>
     <td align="center"><a href="https://github.com/MediaSFU/MediaSFUVue"><img src="https://img.shields.io/badge/Vue.js-35495E?style=for-the-badge&logo=vuedotjs&logoColor=4FC08D" alt="Vue.js"></a></td>
-    <td align="center"><a href="https://github.com/MediaSFU/MediaSFUReactJS"><img src="https://img.shields.io/badge/React-20232A?style=for-the-badge&logo=react&logoColor=61DAFB" alt="ReactJS"></a></td>
+    <td align="center"><a href="https://github.com/MediaSFU/MediaSFU-ReactJS"><img src="https://img.shields.io/badge/React-20232A?style=for-the-badge&logo=react&logoColor=61DAFB" alt="ReactJS"></a></td>
   </tr>
 </table>
 
